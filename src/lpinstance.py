@@ -28,75 +28,57 @@ class LPInstance:
 
     def solve(self):
         """
-            Supply Chain Model - LP Relaxation for lower bound.
+        y[f] in [0,1] - facility f is open
+        x[c][f] in [0,1]  - fraction of customer c assigned to facilit
+        n[f] >= 0 - number of vehicles used at facility f
 
-            Variables:
-              y[f]    in [0,1]  - facility f is open
-              x[c][f] in [0,1]  - fraction of customer c assigned to facility f
-              n[f]    >= 0      - number of vehicles used at facility f
-
-            Objective: minimize
-              sum_f openingCostF[f]*y[f]
-              + sum_{c,f} allocCostCF[c][f]*x[c][f]
-              + sum_f truckUsageCost*n[f]
+        want to minimize sum_f openingCostF[f]*y[f] + sum_{c,f} allocCostCF[c][f]*x[c][f] + sum_f truckUsageCost*n[f]
         """
         C = range(self.numCustomers)
         F = range(self.numFacilities)
 
-        # Tighten variable upper bounds before building the model:
-        # If a truck can't even make a single round-trip to customer c from facility f,
-        # that assignment is infeasible — fix x[c][f] to 0 via its upper bound.
+        # PREPROCESSING
+        # if a truck can't even make a single round-trip to customer c from facility f, we can assign x[c][f] to zero
         x_ub = np.where(self.distanceCF <= self.truckDistLimit, 1.0, 0.0)  # shape (C, F)
 
-        # Tighten n[f] upper bound: max vehicles needed is min(numCustomers, total_distance/limit)
-        max_total_dist = self.distanceCF.sum(axis=0)  # sum over all customers per facility
-        n_ub = np.minimum(
-            float(self.numMaxVehiclePerFacility),
-            np.ceil(max_total_dist / self.truckDistLimit)
-        )
+        # max vehicles needed is min(numCustomers, total_distance/limit)
+        max_total_dist = self.distanceCF.sum(axis=0)  
+        n_ub = np.minimum(float(self.numMaxVehiclePerFacility), np.ceil(max_total_dist / self.truckDistLimit))
 
-        # Variables
+        # variables
         y = [self.model.new_num_var(0.0, 1.0, f"y_{f}") for f in F]
         x = [[self.model.new_num_var(0.0, float(x_ub[c, f]), f"x_{c}_{f}") for f in F] for c in C]
         n = [self.model.new_num_var(0.0, float(n_ub[f]), f"n_{f}") for f in F]
 
-        # Implied constraint: total capacity across open facilities must cover all demand.
-        # This is derivable from constraints 1+2 but giving it to the solver explicitly
-        # lets it reason about facility selection without exploring infeasible subtrees.
+        # total capacity across open facilities must cover all demand
+        # we can get this from first two constraints but its better to give to the solver explicitly so it doesn't need to explore
         total_demand = float(self.demandC.sum())
         self.model.add(sum(self.capacityF[f] * y[f] for f in F) >= total_demand)
 
         # Constraints
         for c in C:
-            # Each customer must be fully served across all facilities
+            # each customer must be served across all facilities
             self.model.add(sum(x[c][f] for f in F) == 1.0)
 
         for f in F:
-            # Facility capacity: total demand assigned cannot exceed capacity * y[f]
+            # total demand assigned cannot exceed capacity * y[f]
             self.model.add(
                 sum(self.demandC[c] * x[c][f] for c in C) <= self.capacityF[f] * y[f]
             )
-            # Vehicle distance: total round-trip distance must fit within n[f] vehicles
+            # total round-trip distance must be leq n[f] vehicles
             self.model.add(
                 sum(self.distanceCF[c][f] * x[c][f] for c in C) <= self.truckDistLimit * n[f]
             )
-            # Vehicles can only be deployed at an open facility
+            # vehicles can only be used from open facilities
             self.model.add(n[f] <= self.numMaxVehiclePerFacility * y[f])
 
         for c in C:
             for f in F:
-                # Tightest coupling between assignment and facility opening:
-                # x[c][f] <= y[f] means you can't assign customer c to facility f more
-                # than the facility is "open". Without this, the capacity constraint only
-                # enforces this weakly (scaled by demand/capacity ratio).
+                # can't shop at a closed store
                 self.model.add(x[c][f] <= y[f])
 
         # Objective
-        obj = (
-            sum(self.openingCostF[f] * y[f] for f in F)
-            + sum(self.allocCostCF[c][f] * x[c][f] for c in C for f in F)
-            + sum(self.truckUsageCost * n[f] for f in F)
-        )
+        obj = (sum(self.openingCostF[f] * y[f] for f in F) + sum(self.allocCostCF[c][f] * x[c][f] for c in C for f in F)+ sum(self.truckUsageCost * n[f] for f in F))
         self.model.minimize(obj)
 
         # Solve
